@@ -5,6 +5,7 @@ A free, TomOS-branded Android SIP softphone built with Kotlin, Jetpack Compose a
 ## Features
 - TomOS dark neon-punk interface and official TomOS launcher logo.
 - SIP registration over UDP, TCP and TLS, with support for multiple SIP accounts.
+- Strict SIP/TLS certificate-chain and server-name verification; untrusted or hostname-mismatched certificates are rejected.
 - Numeric dial pad, outgoing and incoming calls, mute, speakerphone, hold/resume and call transfer.
 - Locally stored contacts with one-tap calling and recent call history.
 - Advanced SIP account settings and configurable audio codecs.
@@ -36,6 +37,7 @@ This approach deliberately removes persistent signing-key secrets and signing co
 Android may ask the user to allow TomOS SIP to install apps from this source. Confirm the installation in Android's installer.
 
 ## Current limitations / validation
+- SIP/TLS certificate-chain and server-name verification are enabled before the Linphone Core starts. Private PBXs using a private CA must use a certificate chain trusted by the device/SDK; invalid, expired or hostname-mismatched certificates should fail closed.
 - Real-device testing is required for APK installation, SIP registration, audio routing, NAT traversal, TLS and incoming-call delivery.
 - Advanced SIP settings must be checked against the target PBX.
 - Background registration and incoming calls can be affected by Android and OEM battery policies.
