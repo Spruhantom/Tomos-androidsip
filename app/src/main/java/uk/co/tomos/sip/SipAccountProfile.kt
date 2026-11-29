@@ -38,3 +38,11 @@ internal fun validateSipAccount(profile: SipAccountProfile): String? {
     if (profile.domain.any { it.isWhitespace() || it == '/' || it == '@' }) return "Enter a valid SIP server hostname."
     return null
 }
+
+internal fun defaultSipPort(transport: SipTransport): Int = when (transport) {
+    SipTransport.UDP, SipTransport.TCP -> 5060
+    SipTransport.TLS -> 5061
+}
+
+internal fun sipPortForTransportChange(currentPort: Int, currentTransport: SipTransport, nextTransport: SipTransport): Int =
+    if (currentPort == defaultSipPort(currentTransport)) defaultSipPort(nextTransport) else currentPort
