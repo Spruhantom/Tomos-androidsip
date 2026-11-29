@@ -12,6 +12,23 @@ class SipAccountProfileTest {
         domain = "pbx.example.com"
     )
 
+    @Test fun usesStandardPortForEachTransport() {
+        assertEquals(5060, defaultSipPort(SipTransport.UDP))
+        assertEquals(5060, defaultSipPort(SipTransport.TCP))
+        assertEquals(5061, defaultSipPort(SipTransport.TLS))
+    }
+
+    @Test fun switchesDefaultPortWhenTransportChanges() {
+        assertEquals(5061, sipPortForTransportChange(5060, SipTransport.UDP, SipTransport.TLS))
+        assertEquals(5060, sipPortForTransportChange(5061, SipTransport.TLS, SipTransport.TCP))
+        assertEquals(5060, sipPortForTransportChange(5060, SipTransport.TCP, SipTransport.UDP))
+    }
+
+    @Test fun preservesCustomPortWhenTransportChanges() {
+        assertEquals(5081, sipPortForTransportChange(5081, SipTransport.UDP, SipTransport.TLS))
+        assertEquals(5070, sipPortForTransportChange(5070, SipTransport.TLS, SipTransport.TCP))
+    }
+
     @Test fun acceptsValidUdpProfile() {
         assertNull(validateSipAccount(validProfile()))
     }
