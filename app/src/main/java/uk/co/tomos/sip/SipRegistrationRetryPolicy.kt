@@ -19,6 +19,7 @@ internal object SipRegistrationRetryPolicy {
 
     fun nextAttempt(attempt: Int): Int {
         require(attempt >= 0) { "Retry attempt cannot be negative" }
-        return (attempt + 1).coerceAtMost(MAX_BACKOFF_STEP)
+        // Check the cap before incrementing so Int.MAX_VALUE cannot wrap negative.
+        return if (attempt >= MAX_BACKOFF_STEP) MAX_BACKOFF_STEP else attempt + 1
     }
 }
