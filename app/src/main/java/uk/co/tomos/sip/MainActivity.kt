@@ -441,9 +441,14 @@ class TomSipEngine(context: android.content.Context) {
             }
         }
         override fun onLost(network: Network) {
-            // Do not refresh on loss; wait for a replacement validated route.
-            pendingNetworkRefresh?.let(recoveryHandler::removeCallbacks)
-            pendingNetworkRefresh = null
+            // A default route can disappear before Android has selected and
+            // validated its replacement. Tell Linphone that transport is down,
+            // but don't interrupt recovery if another validated route is active.
+            if (!hasValidatedInternet()) {
+                pendingNetworkRefresh?.let(recoveryHandler::removeCallbacks)
+                pendingNetworkRefresh = null
+                runCatching { core.setNetworkReachable(false) }
+            }
         }
     }
 
@@ -598,6 +603,9 @@ class TomSipEngine(context: android.content.Context) {
         val refresh = Runnable {
             pendingNetworkRefresh = null
             if (hasValidatedInternet()) {
+                // Explicitly restore Linphone's network state before asking it
+                // to refresh registrations on the new validated default route.
+                runCatching { core.setNetworkReachable(true) }
                 registrationRetryAttempt = 0
                 pendingRegistrationRetry?.let(recoveryHandler::removeCallbacks)
                 pendingRegistrationRetry = null
