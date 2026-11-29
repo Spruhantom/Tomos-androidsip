@@ -84,6 +84,7 @@ private data class GitHubUpdate(val buildCode: Int, val releaseName: String, val
 
 data class AudioCodecOption(val id: String, val label: String, val details: String, val enabled: Boolean)
 data class SipContact(val id: String, val name: String, val number: String)
+data class SipAudioRoute(val id: String, val label: String, val type: AudioDevice.Type)
 
 private fun normalizeSipIdentity(value: String): String {
     val withoutScheme = value.trim().removePrefix("sip:").removePrefix("sips:")
@@ -185,19 +186,30 @@ private const val ACTION_DECLINE_CALL = "uk.co.tomos.sip.action.DECLINE_CALL"
 
 class MainActivity : ComponentActivity() {
     private var sip: TomSipEngine? = null
-    private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    private val notificationPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val permissionsRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        if (results[Manifest.permission.BLUETOOTH_CONNECT] == true) {
+            sip?.refreshAudioRoutesAfterPermission()
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissionRequest.launch(Manifest.permission.RECORD_AUDIO)
+        val missingPermissions = buildList {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
         }
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (missingPermissions.isNotEmpty()) {
+            permissionsRequest.launch(missingPermissions.toTypedArray())
         }
         sip = (application as TomosSipApplication).sipEngine
         // Start TomOS's service for the exact application-owned SIP engine. Starting
@@ -252,6 +264,13 @@ class TomSipEngine(context: android.content.Context) {
         private set
     var speaker by mutableStateOf(false)
         private set
+    var audioRoutes by mutableStateOf<List<SipAudioRoute>>(emptyList())
+        private set
+    var activeAudioRouteLabel by mutableStateOf("System default")
+        private set
+    var audioRouteStatus by mutableStateOf("Audio follows the connected device.")
+        private set
+    private var selectedAudioRouteId: String? = null
     var audioCodecs by mutableStateOf<List<AudioCodecOption>>(emptyList())
         private set
     var codecStatus by mutableStateOf("Codec preferences apply to new calls.")
@@ -436,6 +455,12 @@ class TomSipEngine(context: android.content.Context) {
     init {
         if (prefs.getString("contacts_v2", null) == null && contacts.isNotEmpty()) persistContacts(contacts)
         core.addListener(object : CoreListenerStub() {
+            override fun onAudioDevicesListUpdated(core: Core) {
+                refreshAudioRoutes()
+            }
+            override fun onAudioDeviceChanged(core: Core, audioDevice: AudioDevice) {
+                refreshAudioRoutes(audioDevice)
+            }
             override fun onAccountRegistrationStateChanged(core: Core, account: Account, state: RegistrationState, message: String) {
                 val identityKey = account.params.identityAddress?.asStringUriOnly().orEmpty()
                 val profileId = accountIdsByIdentity[identityKey]
@@ -545,6 +570,7 @@ class TomSipEngine(context: android.content.Context) {
             }
         })
         core.start()
+        refreshAudioRoutes()
         // Re-attempt SIP registration when Android reports a new default network.
         // Keep the callback for the lifetime of the application-owned SIP engine.
         runCatching {
@@ -976,14 +1002,38 @@ class TomSipEngine(context: android.content.Context) {
         manager.notify(1001, notification)
     }
     fun accept() {
-        notificationManager().cancel(1001)
-        core.currentCall?.accept()
-        incomingCaller = null
+        val call = core.currentCall
+        if (call == null) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+            callStatus = "This incoming call is no longer available."
+            return
+        }
+        val result = runCatching { call.accept() }.getOrElse { -1 }
+        if (result == 0) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+            callStatus = "Answering…"
+        } else {
+            callStatus = "Couldn't answer the call (Linphone error $result)."
+            updateStatusNotification()
+        }
     }
     fun decline() {
-        notificationManager().cancel(1001)
-        core.currentCall?.decline(Reason.Declined)
-        incomingCaller = null
+        val call = core.currentCall
+        if (call == null) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+            return
+        }
+        val result = runCatching { call.decline(Reason.Declined) }.getOrElse { -1 }
+        if (result == 0) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+        } else {
+            callStatus = "Couldn't decline the call (Linphone error $result)."
+            updateStatusNotification()
+        }
     }
     fun toggleMute() { muted = !muted; core.setMicEnabled(!muted) }
     fun toggleHold() {
@@ -1034,7 +1084,74 @@ class TomSipEngine(context: android.content.Context) {
             error.message ?: "Unable to transfer this call."
         }.also { callStatus = it }
     }
-    fun toggleSpeaker() { speaker = !speaker; val target = if (speaker) AudioDevice.Type.Speaker else AudioDevice.Type.Earpiece; core.setOutputAudioDevice(core.audioDevices.firstOrNull { it.type == target }) }
+    fun refreshAudioRoutesAfterPermission() = refreshAudioRoutes()
+
+    private fun audioRouteName(device: AudioDevice): String = when (device.type) {
+        AudioDevice.Type.Bluetooth, AudioDevice.Type.BluetoothA2DP -> "Bluetooth"
+        AudioDevice.Type.Speaker -> "Phone speaker"
+        AudioDevice.Type.Earpiece -> "Phone earpiece"
+        AudioDevice.Type.Headset, AudioDevice.Type.Headphones -> "Wired headset"
+        AudioDevice.Type.HearingAid -> "Hearing aid"
+        AudioDevice.Type.GenericUsb -> "USB audio"
+        AudioDevice.Type.Hdmi -> "HDMI audio"
+        else -> device.deviceName.ifBlank { device.type.name }
+    }
+
+    private fun refreshAudioRoutes(activeDevice: AudioDevice? = null) {
+        val available = runCatching {
+            core.audioDevices
+                .filter { it.hasCapability(AudioDevice.Capabilities.CapabilityPlay) }
+                .map { SipAudioRoute(it.id, audioRouteName(it), it.type) }
+        }.getOrDefault(emptyList())
+        audioRoutes = available
+        val current = activeDevice ?: runCatching { core.outputAudioDevice }.getOrNull()
+            ?: runCatching { core.defaultOutputAudioDevice }.getOrNull()
+        if (current != null) {
+            activeAudioRouteLabel = audioRouteName(current)
+            selectedAudioRouteId = current.id
+            speaker = current.type == AudioDevice.Type.Speaker
+        } else if (available.none { it.id == selectedAudioRouteId }) {
+            selectedAudioRouteId = null
+            activeAudioRouteLabel = "System default"
+            speaker = false
+        }
+    }
+
+    fun selectAudioRoute(routeId: String): Boolean {
+        val device = runCatching { core.audioDevices.firstOrNull { it.id == routeId } }.getOrNull()
+        if (device == null || !device.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) {
+            refreshAudioRoutes()
+            audioRouteStatus = "That audio device is no longer available. Choose another route."
+            return false
+        }
+        return runCatching {
+            core.setDefaultOutputAudioDevice(device)
+            core.setOutputAudioDevice(device)
+            selectedAudioRouteId = device.id
+            activeAudioRouteLabel = audioRouteName(device)
+            speaker = device.type == AudioDevice.Type.Speaker
+            audioRouteStatus = "Audio routed to $activeAudioRouteLabel."
+            true
+        }.getOrElse {
+            audioRouteStatus = "Couldn't change audio route: ${it.message ?: "device unavailable"}"
+            false
+        }
+    }
+
+    fun toggleSpeaker() {
+        val targetType = if (speaker) AudioDevice.Type.Earpiece else AudioDevice.Type.Speaker
+        val target = audioRoutes.firstOrNull { it.type == targetType }
+        if (target != null) {
+            selectAudioRoute(target.id)
+        } else {
+            audioRouteStatus = if (targetType == AudioDevice.Type.Speaker) {
+                "Phone speaker is not currently available."
+            } else {
+                "Phone earpiece is not currently available. Select another audio route."
+            }
+        }
+    }
+
     fun hangup() { core.currentCall?.terminate(); callStatus = "Call ended" }
     fun shutdown() {
         try {
@@ -1752,6 +1869,7 @@ private fun ActiveCallScreen(engine: TomSipEngine, elapsedSeconds: Int, modifier
     val isIncoming = engine.incomingCaller != null
     var showDialpad by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var showAudioRoutes by remember { mutableStateOf(false) }
     var dialledDigits by remember { mutableStateOf("") }
     var transferDestination by remember { mutableStateOf("") }
     var transferMessage by remember { mutableStateOf("") }
@@ -1801,6 +1919,37 @@ private fun ActiveCallScreen(engine: TomSipEngine, elapsedSeconds: Int, modifier
                     CallControl("SPEAKER", engine.speaker, "🔊") { engine.toggleSpeaker() }
                     CallControl(if (engine.held) "RESUME" else "HOLD", engine.held, "Ⅱ") { engine.toggleHold() }
                 }
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showAudioRoutes = true },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan)
+                    ) {
+                        Text("AUDIO: ${engine.activeAudioRouteLabel.uppercase()}")
+                    }
+                    DropdownMenu(
+                        expanded = showAudioRoutes,
+                        onDismissRequest = { showAudioRoutes = false }
+                    ) {
+                        engine.audioRoutes.forEach { route ->
+                            DropdownMenuItem(
+                                text = { Text(route.label) },
+                                onClick = {
+                                    engine.selectAudioRoute(route.id)
+                                    showAudioRoutes = false
+                                }
+                            )
+                        }
+                        if (engine.audioRoutes.isEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("No audio outputs detected") },
+                                onClick = { showAudioRoutes = false },
+                                enabled = false
+                            )
+                        }
+                    }
+                }
+                Text(engine.audioRouteStatus, color = Muted, fontSize = 11.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(
                         onClick = { showDialpad = !showDialpad; if (showDialpad) showTransfer = false },
