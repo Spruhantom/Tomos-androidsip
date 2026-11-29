@@ -539,6 +539,11 @@ class TomSipEngine(context: android.content.Context) {
                 updateStatusNotification()
             }
         })
+        // Never accept an untrusted or hostname-mismatched SIP/TLS certificate.
+        // Configure this before Core.start() so TLS registration starts with strict
+        // verification instead of relying on SDK defaults or a stale local config.
+        core.verifyServerCertificates(true)
+        core.verifyServerCn(true)
         core.start()
         // Re-attempt SIP registration when Android reports a new default network.
         // Keep the callback for the lifetime of the application-owned SIP engine.
