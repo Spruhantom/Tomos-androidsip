@@ -989,14 +989,38 @@ class TomSipEngine(context: android.content.Context) {
         manager.notify(1001, notification)
     }
     fun accept() {
-        notificationManager().cancel(1001)
-        core.currentCall?.accept()
-        incomingCaller = null
+        val call = core.currentCall
+        if (call == null) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+            callStatus = "This incoming call is no longer available."
+            return
+        }
+        val result = runCatching { call.accept() }.getOrElse { -1 }
+        if (result == 0) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+            callStatus = "Answering…"
+        } else {
+            callStatus = "Couldn't answer the call (Linphone error $result)."
+            updateStatusNotification()
+        }
     }
     fun decline() {
-        notificationManager().cancel(1001)
-        core.currentCall?.decline(Reason.Declined)
-        incomingCaller = null
+        val call = core.currentCall
+        if (call == null) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+            return
+        }
+        val result = runCatching { call.decline(Reason.Declined) }.getOrElse { -1 }
+        if (result == 0) {
+            notificationManager().cancel(1001)
+            incomingCaller = null
+        } else {
+            callStatus = "Couldn't decline the call (Linphone error $result)."
+            updateStatusNotification()
+        }
     }
     fun toggleMute() { muted = !muted; core.setMicEnabled(!muted) }
     fun toggleHold() {
