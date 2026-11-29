@@ -569,6 +569,10 @@ class TomSipEngine(context: android.content.Context) {
                 updateStatusNotification()
             }
         })
+        // Require a trusted certificate chain and matching SIP server hostname.
+        // Set both flags before starting Linphone so TLS fails closed.
+        core.verifyServerCertificates(true)
+        core.verifyServerCn(true)
         core.start()
         refreshAudioRoutes()
         // Re-attempt SIP registration when Android reports a new default network.
