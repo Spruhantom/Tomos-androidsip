@@ -188,6 +188,9 @@ class MainActivity : ComponentActivity() {
     private var sip: TomSipEngine? = null
     private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val notificationPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val bluetoothPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) sip?.refreshAudioRoutesAfterPermission()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -199,6 +202,9 @@ class MainActivity : ComponentActivity() {
         }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            bluetoothPermissionRequest.launch(Manifest.permission.BLUETOOTH_CONNECT)
         }
         sip = (application as TomosSipApplication).sipEngine
         // Start TomOS's service for the exact application-owned SIP engine. Starting
@@ -1041,6 +1047,8 @@ class TomSipEngine(context: android.content.Context) {
             error.message ?: "Unable to transfer this call."
         }.also { callStatus = it }
     }
+    fun refreshAudioRoutesAfterPermission() = refreshAudioRoutes()
+
     private fun audioRouteName(device: AudioDevice): String = when (device.type) {
         AudioDevice.Type.Bluetooth, AudioDevice.Type.BluetoothA2DP -> "Bluetooth"
         AudioDevice.Type.Speaker -> "Phone speaker"
