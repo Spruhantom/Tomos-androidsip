@@ -1768,9 +1768,23 @@ private fun TomSipScreen(engine: TomSipEngine) {
                         Text("TRANSPORT", color = Muted, fontSize = 10.sp, letterSpacing = 1.5.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("UDP", "TCP", "TLS").forEach { item ->
-                                FilterChip(selected = transport == item, onClick = { transport = item }, label = { Text(item) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Pink, selectedLabelColor = Color.White))
+                                FilterChip(
+                                    selected = transport == item,
+                                    onClick = {
+                                        val currentTransport = runCatching { SipTransport.valueOf(transport) }
+                                            .getOrDefault(SipTransport.UDP)
+                                        val nextTransport = SipTransport.valueOf(item)
+                                        sipPort = sipPort.toIntOrNull()?.let { currentPort ->
+                                            sipPortForTransportChange(currentPort, currentTransport, nextTransport).toString()
+                                        } ?: sipPort
+                                        transport = item
+                                    },
+                                    label = { Text(item) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Pink, selectedLabelColor = Color.White)
+                                )
                             }
                         }
+                        Text("Default ports: UDP/TCP 5060; TLS 5061. Custom ports are preserved.", color = Muted, fontSize = 10.sp)
                         Button(
                             onClick = {
                                 engine.register(username, authUsername.ifBlank { username }, password, domain, transport, sipPort, displayName, expirySeconds, editingSipAccountId)
