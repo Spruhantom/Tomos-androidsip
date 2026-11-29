@@ -18,6 +18,7 @@ class SipRegistrationRetryPolicyTest {
     fun backoffIsCappedAtFiveMinutes() {
         assertEquals(300_000L, SipRegistrationRetryPolicy.delayMillis(6))
         assertEquals(300_000L, SipRegistrationRetryPolicy.delayMillis(20))
+        assertEquals(300_000L, SipRegistrationRetryPolicy.delayMillis(Int.MAX_VALUE))
     }
 
     @Test
@@ -26,10 +27,16 @@ class SipRegistrationRetryPolicyTest {
         assertEquals(6, SipRegistrationRetryPolicy.nextAttempt(5))
         assertEquals(6, SipRegistrationRetryPolicy.nextAttempt(6))
         assertEquals(6, SipRegistrationRetryPolicy.nextAttempt(20))
+        assertEquals(6, SipRegistrationRetryPolicy.nextAttempt(Int.MAX_VALUE))
     }
 
     @Test(expected = IllegalArgumentException::class)
     fun negativeRetryAttemptIsRejected() {
         SipRegistrationRetryPolicy.delayMillis(-1)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun negativeNextAttemptIsRejected() {
+        SipRegistrationRetryPolicy.nextAttempt(-1)
     }
 }
