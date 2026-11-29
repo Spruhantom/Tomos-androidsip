@@ -186,10 +186,10 @@ private const val ACTION_DECLINE_CALL = "uk.co.tomos.sip.action.DECLINE_CALL"
 
 class MainActivity : ComponentActivity() {
     private var sip: TomSipEngine? = null
-    private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    private val notificationPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    private val bluetoothPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) sip?.refreshAudioRoutesAfterPermission()
+    private val permissionsRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        if (results[Manifest.permission.BLUETOOTH_CONNECT] == true) {
+            sip?.refreshAudioRoutesAfterPermission()
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -197,14 +197,19 @@ class MainActivity : ComponentActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissionRequest.launch(Manifest.permission.RECORD_AUDIO)
+        val missingPermissions = buildList {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
         }
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            bluetoothPermissionRequest.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        if (missingPermissions.isNotEmpty()) {
+            permissionsRequest.launch(missingPermissions.toTypedArray())
         }
         sip = (application as TomosSipApplication).sipEngine
         // Start TomOS's service for the exact application-owned SIP engine. Starting
