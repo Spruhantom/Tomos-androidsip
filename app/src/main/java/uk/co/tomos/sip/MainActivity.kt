@@ -2064,7 +2064,7 @@ private fun ActiveCallScreen(engine: TomSipEngine, elapsedSeconds: Int, modifier
                                 modifier = Modifier.fillMaxWidth(),
                                 label = { Text("Extension or SIP address") },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 colors = fieldColors()
                             )
                             if (transferMessage.isNotBlank()) {
