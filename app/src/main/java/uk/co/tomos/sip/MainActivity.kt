@@ -1049,8 +1049,9 @@ class TomSipEngine(context: android.content.Context) {
         }
     }
     fun toggleMute() {
+        val call = callForUserAction() ?: run { callStatus = "No active call to mute."; return }
         val nextMuted = !muted
-        runCatching { core.setMicEnabled(!nextMuted) }
+        runCatching { call.setMicrophoneMuted(nextMuted) }
             .onSuccess { muted = nextMuted }
             .onFailure { callStatus = "Couldn't change microphone mute: ${it.message ?: "audio device error"}" }
     }
