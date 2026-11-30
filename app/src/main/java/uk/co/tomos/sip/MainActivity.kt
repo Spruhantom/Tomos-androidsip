@@ -1015,7 +1015,7 @@ class TomSipEngine(context: android.content.Context) {
         manager.notify(1001, notification)
     }
     fun accept() {
-        val call = core.currentCall
+        val call = callForUserAction()
         if (call == null) {
             notificationManager().cancel(1001)
             incomingCaller = null
@@ -1033,7 +1033,7 @@ class TomSipEngine(context: android.content.Context) {
         }
     }
     fun decline() {
-        val call = core.currentCall
+        val call = callForUserAction()
         if (call == null) {
             notificationManager().cancel(1001)
             incomingCaller = null
@@ -1050,7 +1050,7 @@ class TomSipEngine(context: android.content.Context) {
     }
     fun toggleMute() { muted = !muted; core.setMicEnabled(!muted) }
     fun toggleHold() {
-        val call = core.currentCall ?: run { callStatus = "No active call."; return }
+        val call = callForUserAction() ?: run { callStatus = "No active call."; return }
         val result = when (call.state) {
             Call.State.Paused -> call.resume()
             Call.State.StreamsRunning -> call.pause()
@@ -1067,7 +1067,7 @@ class TomSipEngine(context: android.content.Context) {
     }
     fun sendDtmf(digit: Char): Boolean {
         if (digit !in "0123456789*#ABCD".toSet()) return false
-        val call = core.currentCall ?: run { callStatus = "No active call."; return false }
+        val call = callForUserAction() ?: run { callStatus = "No active call."; return false }
         if (call.state != Call.State.StreamsRunning) {
             callStatus = "Keypad tones are available when the call is connected."
             return false
