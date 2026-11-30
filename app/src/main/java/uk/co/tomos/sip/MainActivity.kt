@@ -1108,8 +1108,9 @@ class TomSipEngine(context: android.content.Context) {
                 cleanDestination.startsWith("sip:", ignoreCase = true) || cleanDestination.startsWith("sips:", ignoreCase = true) -> cleanDestination
                 cleanDestination.contains("@") -> "sip:$cleanDestination"
                 else -> {
-                    val domain = core.defaultAccount?.params?.serverAddress?.domain
-                        ?: throw IllegalStateException("SIP server is not configured for this account.")
+                    val domain = runCatching { call.currentParams.account?.params?.serverAddress?.domain }.getOrNull()
+                        ?: core.defaultAccount?.params?.serverAddress?.domain
+                        ?: throw IllegalStateException("SIP server is not configured for this call.")
                     "sip:$cleanDestination@$domain"
                 }
             }
