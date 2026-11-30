@@ -97,3 +97,17 @@ internal fun defaultSipPort(transport: SipTransport): Int = when (transport) {
 
 internal fun sipPortForTransportChange(currentPort: Int, currentTransport: SipTransport, nextTransport: SipTransport): Int =
     if (currentPort == defaultSipPort(currentTransport)) defaultSipPort(nextTransport) else currentPort
+
+internal fun sipTransferTarget(destination: String, serverDomain: String?): String {
+    val clean = destination.trim()
+    require(clean.isNotEmpty()) { "Enter an extension or SIP address to transfer to." }
+    return when {
+        clean.startsWith("sip:", ignoreCase = true) || clean.startsWith("sips:", ignoreCase = true) -> clean
+        clean.contains("@") -> "sip:$clean"
+        else -> {
+            val domain = serverDomain?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw IllegalStateException("SIP server is not configured for this call.")
+            "sip:$clean@$domain"
+        }
+    }
+}
