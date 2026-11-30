@@ -472,7 +472,9 @@ class TomSipEngine(context: android.content.Context) {
                     else -> message
                 }
                 if (profileId != null) {
-                    registrationStates = registrationStates + (profileId to SipAccountRegistration(profileId, stateLabel, message))
+                    val accountTransport = sipAccounts.firstOrNull { it.id == profileId }?.transport ?: SipTransport.UDP
+                    val diagnostic = if (state == RegistrationState.Failed) sipRegistrationDiagnostic(message, accountTransport) else message
+                    registrationStates = registrationStates + (profileId to SipAccountRegistration(profileId, stateLabel, diagnostic))
                     registered = registrationStates.values.any { it.state == "Registered" }
                     if (state == RegistrationState.Ok) {
                         // One healthy account must not cancel recovery for another
@@ -493,7 +495,7 @@ class TomSipEngine(context: android.content.Context) {
                 status = when (state) {
                     RegistrationState.Ok -> "Registered"
                     RegistrationState.Progress -> "Registering…"
-                    RegistrationState.Failed -> "Registration failed: $message"
+                    RegistrationState.Failed -> "Registration failed: ${sipRegistrationDiagnostic(message, sipAccounts.firstOrNull { it.id == profileId }?.transport ?: SipTransport.UDP)}"
                     RegistrationState.Cleared -> "Not registered"
                     else -> message
                 }
@@ -697,7 +699,8 @@ class TomSipEngine(context: android.content.Context) {
         editAccountId: String? = null
     ) {
         try {
-            val cleanDomain = domain.trim().removePrefix("sip:").removePrefix("sips:")
+            val cleanDomain = domain.trim().replace(Regex("^sips?:", RegexOption.IGNORE_CASE), "")
+            require(password.isNotEmpty()) { "Enter the SIP password." }
             val transportType = runCatching { SipTransport.valueOf(transport.uppercase()) }.getOrDefault(SipTransport.UDP)
             val matching = sipAccounts.filter {
                 it.id != editAccountId &&
@@ -1811,6 +1814,9 @@ private fun TomSipScreen(engine: TomSipEngine) {
                                 Text(account.label, color = Color.White, fontWeight = FontWeight.SemiBold)
                                 Text("${account.username}@${account.domain} • ${account.transport.name}", color = Muted, fontSize = 11.sp)
                                 Text(accountState?.state ?: "Not registered", color = if (accountState?.state == "Registered") Cyan else Pink, fontSize = 11.sp)
+                                if (!accountState?.message.isNullOrBlank()) {
+                                    Text(accountState?.message.orEmpty(), color = Muted, fontSize = 10.sp)
+                                }
                             }
                             if (engine.selectedSipAccountId == account.id) {
                                 Text("DEFAULT", color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
