@@ -279,6 +279,7 @@ class TomSipEngine(context: android.content.Context) {
     private val profileStore = SipAccountProfileStore(context)
     private val credentialStore = SipCredentialStore(context)
     private val runtimeAccounts = mutableMapOf<String, Account>()
+    @Volatile private var activeCallRef: Call? = null
     private val accountIdsByIdentity = mutableMapOf<String, String>()
     var sipAccounts by mutableStateOf(profileStore.load())
         private set
@@ -502,6 +503,11 @@ class TomSipEngine(context: android.content.Context) {
                 updateStatusNotification()
             }
             override fun onCallStateChanged(core: Core, call: Call, state: Call.State, message: String) {
+                if (state == Call.State.End || state == Call.State.Released || state == Call.State.Error) {
+                    if (activeCallRef === call) activeCallRef = null
+                } else {
+                    activeCallRef = call
+                }
                 val remoteName = resolveCallerName(call.remoteAddress?.username, call.remoteAddress?.displayName)
                 val incomingState = state == Call.State.IncomingReceived || state == Call.State.IncomingEarlyMedia
                 val outgoingState = state == Call.State.OutgoingInit || state == Call.State.OutgoingProgress || state == Call.State.OutgoingRinging
@@ -1070,26 +1076,45 @@ class TomSipEngine(context: android.content.Context) {
         if (result != 0) callStatus = "Unable to send keypad tone ($result)."
         return result == 0
     }
+    /** Prefer Linphone's state-listener call; fall back to Core's active call list during transitions. */
+    private fun callForUserAction(): Call? {
+        val terminalStates = setOf(Call.State.End, Call.State.Released, Call.State.Error)
+        activeCallRef?.takeIf { it.state !in terminalStates }?.let { return it }
+        core.currentCall?.takeIf { it.state !in terminalStates }?.let {
+            activeCallRef = it
+            return it
+        }
+        return core.calls.lastOrNull { it.state !in terminalStates }?.also { activeCallRef = it }
+    }
+
     fun transfer(destination: String): String {
-        return try {
-            require(destination.isNotBlank()) { "Enter an extension or SIP address to transfer to." }
-            val call = core.currentCall ?: throw IllegalStateException("There is no active call to transfer.")
+        val resultMessage = try {
+            val cleanDestination = destination.trim()
+            require(cleanDestination.isNotEmpty()) { "Enter an extension or SIP address to transfer to." }
+            val call = callForUserAction()
+                ?: throw IllegalStateException("No active call was found. The call may already have ended.")
             require(call.state == Call.State.StreamsRunning || call.state == Call.State.Paused) {
-                "The call must be connected before it can be transferred."
+                "Wait until the call is connected before transferring it."
             }
-            val target = if (destination.contains("@")) destination.trim() else {
-                val domain = core.defaultAccount?.params?.serverAddress?.domain
-                    ?: throw IllegalStateException("SIP server is not configured.")
-                "sip:" + destination.trim() + "@" + domain
+            val target = when {
+                cleanDestination.startsWith("sip:", ignoreCase = true) || cleanDestination.startsWith("sips:", ignoreCase = true) -> cleanDestination
+                cleanDestination.contains("@") -> "sip:$cleanDestination"
+                else -> {
+                    val domain = core.defaultAccount?.params?.serverAddress?.domain
+                        ?: throw IllegalStateException("SIP server is not configured for this account.")
+                    "sip:$cleanDestination@$domain"
+                }
             }
             val address = Factory.instance().createAddress(target)
-                ?: throw IllegalArgumentException("Invalid transfer destination.")
+                ?: throw IllegalArgumentException("Invalid transfer destination. Enter an extension or SIP address.")
             val result = call.transferTo(address)
-            if (result == 0) "Transfer request sent to $destination."
-            else "Transfer failed (Linphone error $result)."
+            if (result == 0) "Transfer request sent to $cleanDestination. The PBX must confirm the transfer."
+            else "Transfer failed (Linphone error $result). Check that the PBX supports SIP REFER."
         } catch (error: Exception) {
             error.message ?: "Unable to transfer this call."
-        }.also { callStatus = it }
+        }
+        callStatus = resultMessage
+        return resultMessage
     }
     fun refreshAudioRoutesAfterPermission() = refreshAudioRoutes()
 
@@ -1159,7 +1184,25 @@ class TomSipEngine(context: android.content.Context) {
         }
     }
 
-    fun hangup() { core.currentCall?.terminate(); callStatus = "Call ended" }
+    fun hangup(): Boolean {
+        val call = callForUserAction()
+        if (call == null) {
+            callStatus = "No active call was found to end."
+            activeCall = false
+            return false
+        }
+        val result = runCatching { call.terminate() }.getOrElse {
+            callStatus = "Couldn't end the call: " + (it.message ?: "Linphone error")
+            return false
+        }
+        return if (result == 0) {
+            callStatus = "Ending call…"
+            true
+        } else {
+            callStatus = "Couldn't end the call (Linphone error $result). Please try again."
+            false
+        }
+    }
     fun shutdown() {
         try {
             pendingNetworkRefresh?.let(recoveryHandler::removeCallbacks)
