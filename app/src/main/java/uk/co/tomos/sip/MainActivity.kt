@@ -1048,7 +1048,12 @@ class TomSipEngine(context: android.content.Context) {
             updateStatusNotification()
         }
     }
-    fun toggleMute() { muted = !muted; core.setMicEnabled(!muted) }
+    fun toggleMute() {
+        val nextMuted = !muted
+        runCatching { core.setMicEnabled(!nextMuted) }
+            .onSuccess { muted = nextMuted }
+            .onFailure { callStatus = "Couldn't change microphone mute: ${it.message ?: "audio device error"}" }
+    }
     fun toggleHold() {
         val call = callForUserAction() ?: run { callStatus = "No active call."; return }
         val result = when (call.state) {
@@ -1072,7 +1077,10 @@ class TomSipEngine(context: android.content.Context) {
             callStatus = "Keypad tones are available when the call is connected."
             return false
         }
-        val result = call.sendDtmf(digit)
+        val result = runCatching { call.sendDtmf(digit) }.getOrElse {
+            callStatus = "Unable to send keypad tone: ${it.message ?: "Linphone error"}"
+            return false
+        }
         if (result != 0) callStatus = "Unable to send keypad tone ($result)."
         return result == 0
     }
