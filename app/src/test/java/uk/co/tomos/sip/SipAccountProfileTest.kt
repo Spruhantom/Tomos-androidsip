@@ -76,7 +76,10 @@ class SipAccountProfileTest {
     }
 
     @Test fun rejectsMalformedDomain() {
-        assertEquals("Enter a valid SIP server hostname.", validateSipAccount(validProfile().copy(domain = "pbx.example.com/path")))
+        assertEquals(
+            "Enter only a server hostname or IP address; do not include a SIP address, path or port.",
+            validateSipAccount(validProfile().copy(domain = "pbx.example.com/path"))
+        )
     }
 
     @Test fun profilesHaveIndependentStableIds() {
