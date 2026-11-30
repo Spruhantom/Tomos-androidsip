@@ -1105,16 +1105,9 @@ class TomSipEngine(context: android.content.Context) {
             require(call.state == Call.State.StreamsRunning || call.state == Call.State.Paused) {
                 "Wait until the call is connected before transferring it."
             }
-            val target = when {
-                cleanDestination.startsWith("sip:", ignoreCase = true) || cleanDestination.startsWith("sips:", ignoreCase = true) -> cleanDestination
-                cleanDestination.contains("@") -> "sip:$cleanDestination"
-                else -> {
-                    val domain = runCatching { call.currentParams.account?.params?.serverAddress?.domain }.getOrNull()
-                        ?: core.defaultAccount?.params?.serverAddress?.domain
-                        ?: throw IllegalStateException("SIP server is not configured for this call.")
-                    "sip:$cleanDestination@$domain"
-                }
-            }
+            val callDomain = runCatching { call.currentParams.account?.params?.serverAddress?.domain }.getOrNull()
+                ?: core.defaultAccount?.params?.serverAddress?.domain
+            val target = sipTransferTarget(cleanDestination, callDomain)
             val address = Factory.instance().createAddress(target)
                 ?: throw IllegalArgumentException("Invalid transfer destination. Enter an extension or SIP address.")
             val result = call.transferTo(address)
