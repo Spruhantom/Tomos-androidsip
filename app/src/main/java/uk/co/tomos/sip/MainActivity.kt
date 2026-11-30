@@ -279,6 +279,7 @@ class TomSipEngine(context: android.content.Context) {
     private val profileStore = SipAccountProfileStore(context)
     private val credentialStore = SipCredentialStore(context)
     private val runtimeAccounts = mutableMapOf<String, Account>()
+    @Volatile private var activeCallRef: Call? = null
     private val accountIdsByIdentity = mutableMapOf<String, String>()
     var sipAccounts by mutableStateOf(profileStore.load())
         private set
@@ -472,7 +473,9 @@ class TomSipEngine(context: android.content.Context) {
                     else -> message
                 }
                 if (profileId != null) {
-                    registrationStates = registrationStates + (profileId to SipAccountRegistration(profileId, stateLabel, message))
+                    val accountTransport = sipAccounts.firstOrNull { it.id == profileId }?.transport ?: SipTransport.UDP
+                    val diagnostic = if (state == RegistrationState.Failed) sipRegistrationDiagnostic(message, accountTransport) else message
+                    registrationStates = registrationStates + (profileId to SipAccountRegistration(profileId, stateLabel, diagnostic))
                     registered = registrationStates.values.any { it.state == "Registered" }
                     if (state == RegistrationState.Ok) {
                         // One healthy account must not cancel recovery for another
@@ -493,13 +496,18 @@ class TomSipEngine(context: android.content.Context) {
                 status = when (state) {
                     RegistrationState.Ok -> "Registered"
                     RegistrationState.Progress -> "Registering…"
-                    RegistrationState.Failed -> "Registration failed: $message"
+                    RegistrationState.Failed -> "Registration failed: ${sipRegistrationDiagnostic(message, sipAccounts.firstOrNull { it.id == profileId }?.transport ?: SipTransport.UDP)}"
                     RegistrationState.Cleared -> "Not registered"
                     else -> message
                 }
                 updateStatusNotification()
             }
             override fun onCallStateChanged(core: Core, call: Call, state: Call.State, message: String) {
+                if (state == Call.State.End || state == Call.State.Released || state == Call.State.Error) {
+                    if (activeCallRef === call) activeCallRef = null
+                } else {
+                    activeCallRef = call
+                }
                 val remoteName = resolveCallerName(call.remoteAddress?.username, call.remoteAddress?.displayName)
                 val incomingState = state == Call.State.IncomingReceived || state == Call.State.IncomingEarlyMedia
                 val outgoingState = state == Call.State.OutgoingInit || state == Call.State.OutgoingProgress || state == Call.State.OutgoingRinging
@@ -697,7 +705,8 @@ class TomSipEngine(context: android.content.Context) {
         editAccountId: String? = null
     ) {
         try {
-            val cleanDomain = domain.trim().removePrefix("sip:").removePrefix("sips:")
+            val cleanDomain = domain.trim().replace(Regex("^sips?:", RegexOption.IGNORE_CASE), "")
+            require(password.isNotEmpty()) { "Enter the SIP password." }
             val transportType = runCatching { SipTransport.valueOf(transport.uppercase()) }.getOrDefault(SipTransport.UDP)
             val matching = sipAccounts.filter {
                 it.id != editAccountId &&
@@ -1006,7 +1015,7 @@ class TomSipEngine(context: android.content.Context) {
         manager.notify(1001, notification)
     }
     fun accept() {
-        val call = core.currentCall
+        val call = callForUserAction()
         if (call == null) {
             notificationManager().cancel(1001)
             incomingCaller = null
@@ -1024,7 +1033,7 @@ class TomSipEngine(context: android.content.Context) {
         }
     }
     fun decline() {
-        val call = core.currentCall
+        val call = callForUserAction()
         if (call == null) {
             notificationManager().cancel(1001)
             incomingCaller = null
@@ -1039,9 +1048,15 @@ class TomSipEngine(context: android.content.Context) {
             updateStatusNotification()
         }
     }
-    fun toggleMute() { muted = !muted; core.setMicEnabled(!muted) }
+    fun toggleMute() {
+        val call = callForUserAction() ?: run { callStatus = "No active call to mute."; return }
+        val nextMuted = !muted
+        runCatching { call.setMicrophoneMuted(nextMuted) }
+            .onSuccess { muted = nextMuted }
+            .onFailure { callStatus = "Couldn't change microphone mute: ${it.message ?: "audio device error"}" }
+    }
     fun toggleHold() {
-        val call = core.currentCall ?: run { callStatus = "No active call."; return }
+        val call = callForUserAction() ?: run { callStatus = "No active call."; return }
         val result = when (call.state) {
             Call.State.Paused -> call.resume()
             Call.State.StreamsRunning -> call.pause()
@@ -1058,35 +1073,51 @@ class TomSipEngine(context: android.content.Context) {
     }
     fun sendDtmf(digit: Char): Boolean {
         if (digit !in "0123456789*#ABCD".toSet()) return false
-        val call = core.currentCall ?: run { callStatus = "No active call."; return false }
+        val call = callForUserAction() ?: run { callStatus = "No active call."; return false }
         if (call.state != Call.State.StreamsRunning) {
             callStatus = "Keypad tones are available when the call is connected."
             return false
         }
-        val result = call.sendDtmf(digit)
+        val result = runCatching { call.sendDtmf(digit) }.getOrElse {
+            callStatus = "Unable to send keypad tone: ${it.message ?: "Linphone error"}"
+            return false
+        }
         if (result != 0) callStatus = "Unable to send keypad tone ($result)."
         return result == 0
     }
+    /** Prefer Linphone's state-listener call; fall back to Core's active call list during transitions. */
+    private fun callForUserAction(): Call? {
+        val terminalStates = setOf(Call.State.End, Call.State.Released, Call.State.Error)
+        activeCallRef?.takeIf { it.state !in terminalStates }?.let { return it }
+        core.currentCall?.takeIf { it.state !in terminalStates }?.let {
+            activeCallRef = it
+            return it
+        }
+        return core.calls.lastOrNull { it.state !in terminalStates }?.also { activeCallRef = it }
+    }
+
     fun transfer(destination: String): String {
-        return try {
-            require(destination.isNotBlank()) { "Enter an extension or SIP address to transfer to." }
-            val call = core.currentCall ?: throw IllegalStateException("There is no active call to transfer.")
+        val resultMessage = try {
+            val cleanDestination = destination.trim()
+            require(cleanDestination.isNotEmpty()) { "Enter an extension or SIP address to transfer to." }
+            val call = callForUserAction()
+                ?: throw IllegalStateException("No active call was found. The call may already have ended.")
             require(call.state == Call.State.StreamsRunning || call.state == Call.State.Paused) {
-                "The call must be connected before it can be transferred."
+                "Wait until the call is connected before transferring it."
             }
-            val target = if (destination.contains("@")) destination.trim() else {
-                val domain = core.defaultAccount?.params?.serverAddress?.domain
-                    ?: throw IllegalStateException("SIP server is not configured.")
-                "sip:" + destination.trim() + "@" + domain
-            }
+            val callDomain = runCatching { call.currentParams.account?.params?.serverAddress?.domain }.getOrNull()
+                ?: core.defaultAccount?.params?.serverAddress?.domain
+            val target = sipTransferTarget(cleanDestination, callDomain)
             val address = Factory.instance().createAddress(target)
-                ?: throw IllegalArgumentException("Invalid transfer destination.")
+                ?: throw IllegalArgumentException("Invalid transfer destination. Enter an extension or SIP address.")
             val result = call.transferTo(address)
-            if (result == 0) "Transfer request sent to $destination."
-            else "Transfer failed (Linphone error $result)."
+            if (result == 0) "Transfer request sent to $cleanDestination. The PBX must confirm the transfer."
+            else "Transfer failed (Linphone error $result). Check that the PBX supports SIP REFER."
         } catch (error: Exception) {
             error.message ?: "Unable to transfer this call."
-        }.also { callStatus = it }
+        }
+        callStatus = resultMessage
+        return resultMessage
     }
     fun refreshAudioRoutesAfterPermission() = refreshAudioRoutes()
 
@@ -1156,7 +1187,25 @@ class TomSipEngine(context: android.content.Context) {
         }
     }
 
-    fun hangup() { core.currentCall?.terminate(); callStatus = "Call ended" }
+    fun hangup(): Boolean {
+        val call = callForUserAction()
+        if (call == null) {
+            callStatus = "No active call was found to end."
+            activeCall = false
+            return false
+        }
+        val result = runCatching { call.terminate() }.getOrElse {
+            callStatus = "Couldn't end the call: " + (it.message ?: "Linphone error")
+            return false
+        }
+        return if (result == 0) {
+            callStatus = "Ending call…"
+            true
+        } else {
+            callStatus = "Couldn't end the call (Linphone error $result). Please try again."
+            false
+        }
+    }
     fun shutdown() {
         try {
             pendingNetworkRefresh?.let(recoveryHandler::removeCallbacks)
@@ -1811,6 +1860,9 @@ private fun TomSipScreen(engine: TomSipEngine) {
                                 Text(account.label, color = Color.White, fontWeight = FontWeight.SemiBold)
                                 Text("${account.username}@${account.domain} • ${account.transport.name}", color = Muted, fontSize = 11.sp)
                                 Text(accountState?.state ?: "Not registered", color = if (accountState?.state == "Registered") Cyan else Pink, fontSize = 11.sp)
+                                if (!accountState?.message.isNullOrBlank()) {
+                                    Text(accountState?.message.orEmpty(), color = Muted, fontSize = 10.sp)
+                                }
                             }
                             if (engine.selectedSipAccountId == account.id) {
                                 Text("DEFAULT", color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -2012,7 +2064,7 @@ private fun ActiveCallScreen(engine: TomSipEngine, elapsedSeconds: Int, modifier
                                 modifier = Modifier.fillMaxWidth(),
                                 label = { Text("Extension or SIP address") },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 colors = fieldColors()
                             )
                             if (transferMessage.isNotBlank()) {
