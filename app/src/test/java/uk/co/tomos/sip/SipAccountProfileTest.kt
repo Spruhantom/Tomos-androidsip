@@ -3,6 +3,7 @@ package uk.co.tomos.sip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.Assert.assertTrue
 
 class SipAccountProfileTest {
     private fun validProfile() = SipAccountProfile(
@@ -27,6 +28,28 @@ class SipAccountProfileTest {
     @Test fun preservesCustomPortWhenTransportChanges() {
         assertEquals(5081, sipPortForTransportChange(5081, SipTransport.UDP, SipTransport.TLS))
         assertEquals(5070, sipPortForTransportChange(5070, SipTransport.TLS, SipTransport.TCP))
+    }
+
+    @Test fun acceptsDnsNamesIpv4AndBracketedIpv6Servers() {
+        assertNull(validateSipServerHost("pbx.example.com"))
+        assertNull(validateSipServerHost("pbx.internal"))
+        assertNull(validateSipServerHost("192.0.2.10"))
+        assertNull(validateSipServerHost("[2001:db8::10]"))
+    }
+
+    @Test fun rejectsMalformedHostsAndEmbeddedPorts() {
+        assertTrue(validateSipServerHost("pbx.example.com/path")!!.contains("only a server hostname"))
+        assertTrue(validateSipServerHost("pbx.example.com:5060")!!.contains("Do not include a port"))
+        assertTrue(validateSipServerHost("999.999.1.1")!!.contains("IPv4"))
+        assertTrue(validateSipServerHost("[not-ipv6]")!!.contains("IPv6"))
+        assertTrue(validateSipServerHost("bad host")!!.contains("only a server hostname"))
+    }
+
+    @Test fun registrationDiagnosticsExplainCommonFailures() {
+        assertTrue(sipRegistrationDiagnostic("403 Forbidden", SipTransport.UDP).contains("rejected authentication"))
+        assertTrue(sipRegistrationDiagnostic("TLS certificate verify failed", SipTransport.TLS).contains("certificate trusted"))
+        assertTrue(sipRegistrationDiagnostic("DNS resolve failed", SipTransport.TCP).contains("could not be resolved"))
+        assertTrue(sipRegistrationDiagnostic("Connection timeout", SipTransport.UDP).contains("did not respond"))
     }
 
     @Test fun acceptsValidUdpProfile() {
